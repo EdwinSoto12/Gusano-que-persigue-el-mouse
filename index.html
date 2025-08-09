@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Muñeco luminoso que persigue el mouse</title>
+<style>
+  html,body { height:100%; margin:0; background:#000; overflow:hidden; }
+  canvas { display:block; width:100vw; height:100vh; background:#000; }
+  .ui {
+    position:fixed; left:12px; top:12px; z-index:10; color:#fff;
+    font-family:Inter, system-ui, Arial; font-size:13px;
+    background:linear-gradient(180deg, rgba(255,255,255,0.04), rgba(255,255,255,0.02));
+    padding:8px 10px; border-radius:8px; backdrop-filter: blur(6px);
+    border: 1px solid rgba(255,255,255,0.04);
+  }
+  .ui label{ font-size:12px; display:inline-flex; gap:8px; align-items:center; }
+  .ui input[type=range]{ width:120px; vertical-align:middle; }
+  .credit { position:fixed; right:12px; bottom:12px; color:#666; font-size:12px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div class="ui" aria-hidden>
+  <div><strong>Muñeco luminoso — sigue el cursor</strong></div>
+  <div style="margin-top:6px">
+    <label>Segmentos <input id="segRange" type="range" min="10" max="220" value="90"></label>
+  </div>
+  <div style="margin-top:6px">
+    <label>Longitud del segmento <input id="lenRange" type="range" min="4" max="28" value="12"></label>
+  </div>
+  <div style="margin-top:6px">
+    <label>Velocidad <input id="spdRange" type="range" min="0.5" max="6" step="0.1" value="2.2"></label>
+  </div>
+  <div style="margin-top:8px; font-size:12px; color:#bbb">
+    Haz clic y arrastra el ratón (o toca) para que el muñeco te siga.
+  </div>
+</div>
+
+<div class="credit">Hecho con Canvas • Background negro</div>
+
+<script>
+(function(){
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', { alpha: true });
+  let W = canvas.width = innerWidth;
+  let H = canvas.height = innerHeight;
+
+  // UI controls
+  const segRange = document.getElementById('segRange');
+  const lenRange = document.getElementById('lenRange');
+  const spdRange = document.getElementById('spdRange');
+
+  // parámetros modificables
+  let SEGMENTS = parseInt(segRange.value, 10);   // cantidad de piezas del muñeco
+  let SEG_LEN = parseInt(lenRange.value, 10);    // tamaño de cada segmento (px)
+  let SPEED = parseFloat(spdRange.value);        // rapidez de seguimiento
+
+  segRange.oninput = () => { SEGMENTS = parseInt(segRange.value,10); initSegments(); };
+  lenRange.oninput = () => { SEG_LEN = parseInt(lenRange.value,10); initSegments(); };
+  spdRange.oninput = () => { SPEED = parseFloat(spdRange.value); };
+
+  // array de segmentos: cada uno tiene x,y,angle
+  let segments = [];
+
+  function initSegments(){
+    segments = [];
+    // iniciar en el centro
+    const cx = W/2, cy = H/2;
+    for(let i=0;i<SEGMENTS;i++){
+      segments.push({ x: cx - i * SEG_LEN, y: cy, angle: 0 });
+    }
+  }
+
+  // objetivo (cursor)
+  const target = { x: W/2, y: H/2 };
+  let isPointerDown = false;
+
+  // manejar ratón/tacto
+  window.addEventListener('mousemove', (e) => {
+    target.x = e.clientX; target.y = e.clientY;
+  });
+  window.addEventListener('mousedown', ()=> isPointerDown = true);
+  window.addEventListener('mouseup', ()=> isPointerDown = false);
+
+  // soporte táctil
+  window.addEventListener('touchstart', (e) => {
+    const t = e.touches[0];
+    if (t) { target.x = t.clientX; target.y = t.clientY; isPointerDown = true; }
+  }, {passive:true});
+  window.addEventListener('touchmove', (e) => {
+    const t = e.touches[0];
+    if (t) { target.x = t.clientX; target.y = t.clientY; }
+  }, {passive:true});
+  window.addEventListener('touchend', ()=> isPointerDown = false);
+
+  // redimensionar
+  window.addEventListener('resize', () => {
+    W = canvas.width = innerWidth;
+    H = canvas.height = innerHeight;
+    initSegments();
+  });
+
+  // helper: interpolate
+  function lerp(a,b,t){ return a + (b-a) * t; }
+
+  // coloreado arcoiris basado en índice y tiempo
+  function hueFor(i, t){
+    // ciclo hue 0..360
+    const speed = 25; // cuánto cambia con el tiempo
+    const base = (i * 360 / SEGMENTS + t * speed) % 360;
+    return base;
+  }
+
+  // dibujar un resplandor/círculo con degradado radial
+  function drawGlow(x,y,r, hue, alpha){
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    const color = `hsl(${hue}deg 90% 60% / ${Math.max(0, alpha)})`;
+    g.addColorStop(0, color);
+    g.addColorStop(0.35, `hsl(${hue}deg 80% 50% / ${Math.max(0, alpha*0.35)})`);
+    g.addColorStop(1, `rgba(0,0,0,0)`);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x,y,r,0,Math.PI*2);
+    ctx.fill();
+  }
+
+  function animate(){
+    requestAnimationFrame(animate);
+    const now = performance.now() / 1000;
+
+    // efecto de "trail" suave: pintamos rect con alpha baja para dejar resplandor
+    ctx.fillStyle = 'rgba(0,0,0,0.18)'; // controla persistencia del rastro
+    ctx.fillRect(0,0,W,H);
+
+    // mover cabeza hacia el target suavemente
+    if (segments.length === 0) return;
+    const head = segments[segments.length - 1];
+
+    // mover la cabeza hacia el mouse con cierta velocidad
+    const dx = target.x - head.x;
+    const dy = target.y - head.y;
+    // distancia
+    const dist = Math.hypot(dx,dy) || 1;
+    // movimiento escalado por SPEED, pero limitado por distancia
+    const move = Math.min(dist, SPEED * 12); // factor de control
+    head.x += (dx / dist) * move;
+    head.y += (dy / dist) * move;
+
+    // actualizar ángulo de la cabeza
+    head.angle = Math.atan2(dy, dx);
+
+    // propagar posiciones hacia atrás: cada segmento sigue al siguiente con interpolación
+    for(let i = segments.length - 2; i >= 0; i--){
+      const cur = segments[i];
+      const next = segments[i+1];
+      // dirección desde cur hacia next
+      const dx2 = next.x - cur.x;
+      const dy2 = next.y - cur.y;
+      const ang = Math.atan2(dy2, dx2);
+      // deseamos que cur esté a SEG_LEN de next
+      const targetX = next.x - Math.cos(ang) * SEG_LEN;
+      const targetY = next.y - Math.sin(ang) * SEG_LEN;
+      // interpolar la posición para suavidad (0.15..0.6 da distintos comportamientos)
+      cur.x = lerp(cur.x, targetX, 0.35);
+      cur.y = lerp(cur.y, targetY, 0.35);
+      cur.angle = ang;
+    }
+
+    // dibujar segmentos: desde la cola (0) hasta la cabeza (last)
+    for(let i=0;i<segments.length;i++){
+      const s = segments[i];
+      // hue varía según índice y tiempo
+      const hue = hueFor(i, now);
+      const sizeFactor = 1 - (i / segments.length) * 0.85; // cabeza más grande
+      const radius = Math.max(2, SEG_LEN * 0.6 * sizeFactor);
+
+      // glow grande y sutil
+      drawGlow(s.x, s.y, radius * 3.6, hue, 0.12 * sizeFactor);
+
+      // cuerpo principal con degradado radial
+      const g = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, radius*1.6);
+      g.addColorStop(0, `hsl(${hue}deg 95% 60%)`);
+      g.addColorStop(0.5, `hsl(${(hue+40)%360}deg 75% 45%)`);
+      g.addColorStop(1, `hsl(${(hue+90)%360}deg 60% 25% / 0.01)`);
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, radius, 0, Math.PI*2);
+      ctx.fill();
+
+      // brillo central
+      ctx.beginPath();
+      ctx.fillStyle = `rgba(255,255,255,${0.15 * sizeFactor})`;
+      ctx.arc(s.x - Math.cos(s.angle) * radius*0.25, s.y - Math.sin(s.angle) * radius*0.25, Math.max(1, radius*0.3), 0, Math.PI*2);
+      ctx.fill();
+    }
+
+    // opcional: dibujar una "estrella" en la punta/cabeza para que destaque
+    const headIdx = segments.length - 1;
+    const h = segments[headIdx];
+    const hueH = hueFor(headIdx, now);
+    ctx.save();
+    ctx.translate(h.x, h.y);
+    ctx.rotate(h.angle);
+    // triángulo pequeño delante
+    ctx.beginPath();
+    ctx.moveTo(SEG_LEN*0.9, 0);
+    ctx.lineTo(-SEG_LEN*0.2, -SEG_LEN*0.45);
+    ctx.lineTo(-SEG_LEN*0.2, SEG_LEN*0.45);
+    ctx.closePath();
+    ctx.fillStyle = `hsl(${hueH}deg 95% 60% / 0.95)`;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // inicializar segmentos y arrancar animación
+  initSegments();
+  // pintar fondo negro sólido inicial
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0,0,W,H);
+  animate();
+
+  // permitir clic para 'jolt' — mover cabeza bruscamente
+  canvas.addEventListener('click', (e) => {
+    // al hacer click, la cabeza salta directamente al cursor ligeramente
+    if (!segments.length) return;
+    const head = segments[segments.length - 1];
+    head.x = e.clientX;
+    head.y = e.clientY;
+  });
+
+  // Prevención: si el usuario cambia cantidad de segmentos muy alto, limitar frame cost
+  // (ya gestionado en segRange max=220)
+})();
+</script>
+</body>
+</html>
